@@ -1,13 +1,17 @@
 name: build.yml
+
 on:
   workflow_dispatch:
   schedule:
     - cron: "0 3,9,15,21 * * *"
   push:
     branches:
-      - master
+      - main
     paths-ignore:
       - "**/README.md"
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -20,9 +24,7 @@ jobs:
 
           echo "ANTIFILTER_DOWNLOAD_COMMUNITY=https://community.antifilter.download/list/domains.lst" >> $GITHUB_ENV
           echo "REFILTER_ALL=https://raw.githubusercontent.com/1andrevich/Re-filter-lists/refs/heads/main/domains_all.lst" >> $GITHUB_ENV
-
-          echo "ADGUARD_DNS_REJECT_URL=https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt" >> $GITHUB_ENV
-          echo "PETERLOWE_REJECT_URL=https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext" >> $GITHUB_ENV
+          echo "OISD_SMALL_URL=https://small.oisd.nl/domainswild2" >> $GITHUB_ENV
         shell: bash
 
       - name: Checkout runetfreedom/russia-domains-list
@@ -55,43 +57,128 @@ jobs:
           go-version-file: ./custom/go.mod
           cache-dependency-path: ./custom/go.sum
 
-      - name: Get and add domain lists
+      - name: Prepare slim iOS domain lists
         run: |
-          curl -sSL $ANTIFILTER_DOWNLOAD_COMMUNITY > ./antifilter-download-community.txt
-          curl -sSL $REFILTER_ALL > ./refilter.txt
+          mkdir -p ./data-ios
 
-          cp {antifilter-download-community,refilter}.txt ./community/data/
-          for f in ./community/data/*.txt; do mv "$f" "${f//.txt/}"; done
+          # Base lists for direct / local / RU-only routing
+          cp ./community/data/private ./data-ios/private
+          cp ./community/data/category-gov-ru ./data-ios/category-gov-ru
+          cp ./additional/ru-available-only-inside ./data-ios/ru-available-only-inside
 
-          rm -rf ./additional/README.md
-          mv ./additional/* ./community/data/
+          # Mobile internet whitelist
+          tr -d '\r' < ./mobile-whitelist/whitelist.txt | grep -iE '^[a-z0-9._-]+$' | sort --ignore-case -u > ./data-ios/mobile-whitelist
 
-          cp mobile-whitelist/whitelist.txt ./community/data/mobile-whitelist
+          # Russia blocked list (merged & deduplicated into a single category)
+          curl -fsSL "$ANTIFILTER_DOWNLOAD_COMMUNITY" | tr -d '\r' | grep -iE '^[a-z0-9._-]+$' > ./antifilter-download-community.txt
+          curl -fsSL "$REFILTER_ALL" | tr -d '\r' | grep -iE '^[a-z0-9._-]+$' > ./refilter.txt
+          cat ./antifilter-download-community.txt ./refilter.txt | sort --ignore-case -u > ./data-ios/ru-blocked
 
-      - name: Build ad block
+      - name: Build compact adblock list (OISD Small)
         run: |
-          curl -sSL $ADGUARD_DNS_REJECT_URL | perl -ne '/^\|\|([-_0-9a-zA-Z]+(\.[-_0-9a-zA-Z]+){1,64})\^$/ && print "$1\n"' | perl -ne 'print if not /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/' > temp-reject.txt
-          curl -sSL $PETERLOWE_REJECT_URL | perl -ne '/^127\.0\.0\.1\s([-_0-9a-zA-Z]+(\.[-_0-9a-zA-Z]+){1,64})$/ && print "$1\n"' >> temp-reject.txt
-          sed -i '/t.co/d' temp-reject.txt
-          cat temp-reject.txt | sort --ignore-case -u > ./community/data/category-ads-all
+          curl -fsSL "$OISD_SMALL_URL" | tr -d '\r' | grep -v '^#' | grep -iE '^[a-z0-9._-]+$' | sort --ignore-case -u > ./data-ios/category-ads-all
 
-      - name: Build Russia blocked list
+      - name: Build AI category
         run: |
-          echo "include:antifilter-download-community" > ./community/data/ru-blocked
-          echo "include:refilter" >> ./community/data/ru-blocked
+          cat << 'EOF' | sed 's/^[[:space:]]*//' | grep -v '^#' | grep -v '^$' | sort --ignore-case -u > ./data-ios/category-ai
+          # OpenAI / ChatGPT
+          openai.com
+          chatgpt.com
+          oaistatic.com
+          oaiusercontent.com
+          # Anthropic / Claude
+          anthropic.com
+          claude.ai
+          # Google Gemini
+          gemini.google.com
+          aistudio.google.com
+          # Microsoft Copilot
+          copilot.microsoft.com
+          # Perplexity
+          perplexity.ai
+          # Hugging Face
+          huggingface.co
+          # Midjourney
+          midjourney.com
+          # Stability AI
+          stability.ai
+          dreamstudio.ai
+          # Character AI
+          character.ai
+          # Poe
+          poe.com
+          # Cohere
+          cohere.com
+          cohere.ai
+          # Mistral
+          mistral.ai
+          # xAI / Grok
+          x.ai
+          grok.com
+          # Meta AI
+          meta.ai
+          # Groq
+          groq.com
+          # DeepSeek
+          deepseek.com
+          # Replicate
+          replicate.com
+          # RunwayML
+          runwayml.com
+          # ElevenLabs
+          elevenlabs.io
+          # Suno
+          suno.com
+          suno.ai
+          # Udio
+          udio.com
+          # Together AI
+          together.ai
+          # Fireworks AI
+          fireworks.ai
+          # Cursor
+          cursor.sh
+          cursor.com
+          # Inflection AI / Pi
+          inflection.ai
+          pi.ai
+          # Kimi (Moonshot AI)
+          kimi.ai
+          moonshot.cn
+          # Leonardo AI
+          leonardo.ai
+          # Civitai
+          civitai.com
+          # 01.AI
+          01.ai
+          # Luma AI
+          lumalabs.ai
+          # Kling AI
+          klingai.com
+          # Ideogram
+          ideogram.ai
+          # Novita AI
+          novita.ai
+          # You.com AI search
+          you.com
+          EOF
 
       - name: Build geosite.dat file
         run: |
+          wc -l ./data-ios/*
           cd custom || exit 1
-          go run ./ --exportlists=category-ads-all,ru-blocked,private,mobile-whitelist --datapath=../community/data
+          go run ./ \
+            --datapath=../data-ios \
+            --datname=geosite.dat \
+            --exportlists= \
+            --excludeattrs= \
+            --togfwlist=ru-blocked
 
-      - name: Move and zip files and generate sha256 hash
+      - name: Prepare release assets and sha256 hash
         run: |
           install -Dp ./custom/publish/geosite.dat ./publish/geosite.dat
-          install -p {antifilter-download-community,refilter}.txt ./publish/
-          install -p ./custom/publish/{ru-blocked,private,category-ads-all,mobile-whitelist}.txt ./publish/
-
           (cd ./publish && sha256sum geosite.dat > geosite.dat.sha256sum)
+          ls -lh ./publish/
 
       - name: Release and upload assets
         uses: svenstaro/upload-release-action@v2
@@ -113,3 +200,11 @@ jobs:
           git commit -m "${{ env.RELEASE_NAME }}"
           git remote add origin "https://${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}"
           git push -f -u origin release
+
+      - name: Purge jsdelivr CDN
+        run: |
+          cd publish || exit 1
+          for file in *; do
+            [ -f "$file" ] || continue
+            curl -s "https://purge.jsdelivr.net/gh/${{ github.repository }}@release/${file}" || true
+          done
